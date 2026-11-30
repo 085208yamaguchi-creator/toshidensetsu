@@ -192,6 +192,14 @@ span.chip.common { border-color: var(--lantern); color: var(--lantern); }
 .answer .acts { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .answer .acts .btn-ghost { font-size: 13px; padding: 5px 13px; }
 .answer .acts .btn-ghost.liked { border-color: var(--lantern); color: var(--lantern); cursor: default; }
+.news { background: var(--panel); border: 1px solid var(--moon); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.news-head { display: flex; align-items: center; gap: 8px; }
+.news-head small { font-size: 12px; letter-spacing: .14em; color: var(--moon); }
+.news-head button { margin-left: auto; }
+.news ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.news li { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+.news li b { color: var(--lantern); font-variant-numeric: tabular-nums; }
+.news li button { margin-left: auto; font-size: 13px; padding: 4px 12px; white-space: nowrap; }
 .welcome-steps { margin: 0; padding: 0 0 0 1.3em; text-align: left; display: flex; flex-direction: column; gap: 6px; font-size: 14px; width: 100%; }
 .welcome-steps b { color: var(--lantern); font-weight: 500; }
 .overlay .card { max-height: calc(100vh - 32px); overflow-y: auto; }
@@ -319,6 +327,10 @@ select { font: inherit; color: var(--ink); background: var(--panel-2); border: 1
       </nav>
 
       <section id="tab-discover" style="display:flex;flex-direction:column;gap:14px">
+        <div class="news" id="news" hidden>
+          <div class="news-head"><small>前回から</small><button class="linkish" id="newsClose">閉じる</button></div>
+          <ul id="newsList"></ul>
+        </div>
         <button class="tonight-banner" id="tonightBanner"><small>今夜のお題</small><span class="q" id="tBannerQ"></span><span class="go">答える ›</span></button>
         <div class="filter" id="filter"></div>
         <article class="card" id="personCard" hidden>
@@ -774,7 +786,11 @@ const DemoBackend = {
     return !!SAMPLES.find(s => s.id === uid && s.likesYou);
   },
   async myLikes() { return new Set(store.get("tm_likes", [])); },
-  async likesToMe() { return new Set(SAMPLES.filter(s => s.likesYou).map(s => s.id)); },
+  async likesToMe() {
+    const t0 = store.get("tm_demo_t0", 0) || (store.set("tm_demo_t0", Date.now()), Date.now());
+    this.toMeTimes = SAMPLES.filter(s => s.likesYou).map((s, i) => ({ from: s.id, createdAt: t0 + i }));
+    return new Set(this.toMeTimes.map(x => x.from));
+  },
   async contactOf() { return {}; },
   async getBlocks() { return new Set(store.get("tm_blocks", [])); },
   async saveBlocks(set) { store.set("tm_blocks", [...set]); },
@@ -853,7 +869,8 @@ const FirebaseBackend = {
   },
   async likesToMe() {
     const snap = await this.fs.collection("likes").where("to", "==", this.uid).get();
-    return new Set(snap.docs.map(d => d.data().from));
+    this.toMeTimes = snap.docs.map(d => ({ from: d.data().from, createdAt: d.data().createdAt || 0 }));
+    return new Set(this.toMeTimes.map(x => x.from));
   },
   async contactOf(uid) {
     try { const d = await this.fs.collection("contacts").doc(uid).get(); return d.exists ? d.data() : {}; }
@@ -1344,6 +1361,37 @@ $("installBtn").addEventListener("click", async () => {
 if (!standalone && /iPhone|iPad|iPod/.test(navigator.userAgent)) $("iosHint").hidden = false;
 
 /* ---------- 起動 ---------- */
+/* ---------- 新着のお知らせ ---------- */
+async function renderNews() {
+  const key = "tm_last_seen_" + myUid();
+  const last = store.get(key, 0);
+  const now = Date.now();
+  store.set(key, now);
+  if (!last) return;   // 初めて開いたときは出さない
+  const toMe = (B.toMeTimes || []).filter(x => x.createdAt > last && !blocked.has(x.from));
+  const newMatches = toMe.filter(x => liked.has(x.from)).length;
+  const newFans = toMe.filter(x => !liked.has(x.from)).length;
+  const newMembers = people.filter(p => !p.sample && (p.agreedAt || 0) > last && !blocked.has(p.id)).length;
+  let todayAnswers = 0;
+  try { todayAnswers = (await B.getAnswers(jstDay())).filter(a => a.uid !== myUid() && !blocked.has(a.uid) && a.createdAt > last).length; }
+  catch (e) { console.error(e); }
+  const items = [];
+  const item = (label, n, btn, go) => {
+    const li = document.createElement("li");
+    const b = document.createElement("b"); b.textContent = n;
+    li.append(label[0], b, label[1]);
+    if (btn) { const x = document.createElement("button"); x.className = "btn-ghost"; x.textContent = btn; x.addEventListener("click", go); li.append(x); }
+    items.push(li);
+  };
+  if (newMatches) item(["新しいマッチ ", " 件"], newMatches, "見る", () => showTab("matches"));
+  if (newFans) item(["あなたにイイねした人 ", " 人"], newFans, "さがす", () => { $("news").hidden = true; });
+  if (newMembers) item(["新しく登録した人 ", " 人"], newMembers, "さがす", () => { $("news").hidden = true; });
+  if (todayAnswers) item(["今夜のお題に新しい答え ", " 件"], todayAnswers, "読む", () => showTab("topic"));
+  if (!items.length) return;
+  $("newsList").replaceChildren(...items);
+  $("news").hidden = false;
+}
+
 async function enter() {
   show("loading");
   const mine = await B.getMe();
@@ -1357,9 +1405,11 @@ async function enter() {
   }
   show("app");
   renderMe(); updateBadge(); buildQueue(); renderCommunity(); showTab("discover");
+  renderNews();
 }
 (async function start() {
   bindQuiz(); bindTopic(); renderTonightBanner();
+  $("newsClose").addEventListener("click", () => { $("news").hidden = true; });
   $("modeLabel").textContent = B.label;
   if (founderOpen()) {
     $("founderNote").textContent = "オープン記念：12月23日までに登録した人には「創設メンバー」の称号がずっと付きます。";
